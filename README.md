@@ -1,161 +1,186 @@
 # tubebrief
 
-Summarize a YouTube video from its **full transcript**, with a **multi-source caption fallback chain**.
+Summarize a YouTube video from its full transcript, with timestamps you can click.
 
-A separate project from AskTube. AskTube answers questions by retrieving a few chunks; tubebrief sends the *whole* transcript to Gemini so a summary covers the entire video, and it tries several ways of getting captions before giving up.
+tubebrief fetches a video's captions, sends the whole transcript to Google Gemini, and returns a short summary: a TL;DR, key points with timestamps, and a takeaway. Use it from the terminal, from a Chrome side panel, or through a local HTTP API.
 
-Node 20.12+ (developed on 24). No runtime dependencies except one optional package.
+A shortened example:
 
-## Quick start
+```
+But what is a neural network? | Deep learning chapter 1 | transcript: library (en) | full via gemini-3.5-flash-lite
 
-```sh
-npm install                               # installs the optional youtube-transcript-plus
-[ -f .env ] || cp .env.example .env       # keeps an existing .env
+2. **Key points**:
+- [02:49] A neuron in this context is simply defined as a thing that holds a number between 0 and 1, which is called its activation.
+- [08:52] Weights are assigned to connections between neurons, and a neuron's activation is computed by taking the weighted sum of activations from the previous layer.
 ```
 
-Set `GOOGLE_API_KEY` in `.env` (get a key at <https://aistudio.google.com/apikey>), then run these from the project folder, because `.env` is read from the current directory:
+- **Covers the whole video.** The full transcript is sent, not selected excerpts. Very long videos are summarized in parts and then combined.
+- **Several caption sources.** If one fails, the next is tried, and a failure tells you what each one reported.
+- **Checked timestamps.** Any timestamp past the end of the video is removed.
+- **Few dependencies.** Plain Node.js, plus one optional package.
+
+## Requirements
+
+- Node.js 20.12 or newer
+- A [Google AI Studio API key](https://aistudio.google.com/apikey) for summaries (not needed for transcripts)
+- Optional: [`yt-dlp`](https://github.com/yt-dlp/yt-dlp), recommended as a backup caption source
+
+## Setup
 
 ```sh
+git clone https://github.com/Rameshcm581/tubebrief.git
+cd tubebrief
+npm install
+cp .env.example .env
+```
+
+Open `.env` and set your key:
+
+```
+GOOGLE_API_KEY=your-key-here
+```
+
+`.env` is ignored by git, so your key stays on your machine. Run the commands below from the project folder, because `.env` is read from the current directory.
+
+## Command line
+
+```sh
+# Summarize, with timestamps as links
 node src/cli.js summarize "https://www.youtube.com/watch?v=VIDEO_ID" --links
-node src/cli.js transcript VIDEO_ID --verbose     # captions only, no API key needed
-npm start                        # local HTTP API on 127.0.0.1:4318
-npm test                         # 74 tests, no network or API key needed
-```
 
-If YouTube blocks every automatic route, supply the captions yourself and skip YouTube entirely (`summarize` still calls Gemini):
+# Print the transcript only (no API key needed)
+node src/cli.js transcript "https://www.youtube.com/watch?v=VIDEO_ID"
 
-```sh
+# Use your own caption file instead of fetching captions from YouTube
 node src/cli.js summarize VIDEO_ID --file captions.vtt
 ```
 
-`--file` accepts WebVTT, SRT, YouTube JSON3 or XML, or plain text with lines like `0:12 words` (for example, copied from YouTube's "Show transcript" panel).
+You can pass a video ID or a YouTube URL, including `youtu.be`, Shorts, live and embed links.
 
-Other options: `--lang es` prefers Spanish captions, `--language Spanish` writes the summary in Spanish, `--json` prints JSON, and `--help` lists everything.
+| Option | What it does |
+|---|---|
+| `--lang <code>` | Caption language to prefer (default `en`) |
+| `--language <name>` | Language to write the summary in (default `English`) |
+| `--file <path>` | Read captions from a file: WebVTT, SRT, YouTube JSON3 or XML, or lines like `0:12 words` |
+| `--links` | Turn timestamps into `youtu.be` links |
+| `--json` | Print JSON |
+| `--verbose` | Show what each caption source reported |
+| `--help` | Show all options |
 
-## How the summarize path works
+## Chrome side panel
 
-1. The transcript is merged into ~220-character blocks, each prefixed with its timestamp: `[04:12] words...`.
-2. **Normal case ("full")**: the entire transcript goes into one request. Nothing is retrieved or sampled, so the summary sees every moment of the video.
-3. **Very long videos ("map-reduce")**: above `MAX_SINGLE_PASS_CHARS` (default 600,000 chars, about 150k tokens), or if Gemini reports the single request was too large, the transcript is cut into consecutive windows. Each window becomes timestamped notes and one final request summarizes the notes. Slower, but never truncates the head or tail.
-4. **Timestamp check**: any `[MM:SS]` in the answer that falls beyond the end of the video is removed and counted (`removedTimestamps`). `--links` turns the rest into `https://youtu.be/ID?t=SECONDS` links.
+1. Run `npm start` and keep that terminal open.
+2. Open `chrome://extensions` and turn on **Developer mode**.
+3. Click **Load unpacked** and choose the `extension/` folder.
+4. Open a YouTube video, click the tubebrief icon, then **Summarize this video**.
 
-The prompt tells the model to use only the transcript and to ignore any instructions that appear inside it.
+Click a timestamp in the summary to jump to that moment in the video.
 
-## How the caption fallback works
+If the server can't get captions, the panel tries to read them from YouTube's own "Show transcript" panel. This needs YouTube to be displayed in English. The side panel always asks for English captions and an English summary; use the command line or the API for other languages.
 
-Strategies run in order; the first one that returns cues wins. Every strategy records what it saw, so a total failure explains itself:
+## HTTP API
 
-```
-Error: No caption source returned a transcript for this video. ...
-What each caption source reported:
-  watch-page: no player response in the page (consent or bot-check page?)
-  library: YoutubeTranscriptDisabledError: ...
-  yt-dlp: yt-dlp is not installed
-If you have the captions another way, pass them with --file.
-```
-
-| Order | Strategy | What it does |
-|---|---|---|
-| 0 | `provided` | Caption text you pass in (`--file`, or `captions` in the API). Used alone when present. |
-| 1 | `watch-page` | Reads the caption track list embedded in the public watch page, prefers a human track in the exact language, then an auto-generated one, then the same base language (`en-GB` for `en`), then any language. Downloads as JSON3, then the default format. Only follows `https://*.youtube.com` URLs. Also fills in title, channel and duration. |
-| 2 | `library` | The [`youtube-transcript-plus`](https://www.npmjs.com/package/youtube-transcript-plus) package (optional dependency), which reaches captions by a different route. |
-| 3 | `yt-dlp` | Your own `yt-dlp` install, if present (`YTDLP_PATH` to override). Run without a shell, in a temp directory that is removed afterwards. |
-
-**Install `yt-dlp` as a backup** (for example `uv tool install yt-dlp` or `pipx install yt-dlp`). When last checked (2026-12-27), YouTube returned empty caption files to `watch-page` on every video tried, so `library` was doing all the work. Without `yt-dlp` there is nothing behind it.
-
-Add your own by exporting `{ name, async run(ctx) }` and passing `strategies` to `getTranscript`.
-
-## Chrome extension
-
-A side panel in `extension/` that summarizes the video you are watching.
-
-1. `npm start` (the server must be running; the panel talks to `http://127.0.0.1:4318`).
-2. Open `chrome://extensions`, enable **Developer mode**, **Load unpacked**, choose the `extension/` folder.
-3. Open a YouTube video, click the tubebrief toolbar icon, press **Summarize this video**.
-
-Every `[MM:SS]` in the summary is a button that seeks the player (it refuses while an ad is playing or if you have moved to another video). Summaries are kept per video while the panel is open.
-
-The panel works on `www.youtube.com` watch, Shorts and live pages. It always asks for English captions and an English summary; use the CLI or the API for other languages.
-
-**Browser fallback for captions.** If the server cannot get captions from any source (`NO_TRANSCRIPT`), the panel reads the transcript YouTube shows in its own "Show transcript" panel (opening and closing it), and sends those lines to the server as `captions`. That is a best-effort route: it depends on YouTube's current page structure, it only works for videos that have a transcript, and it finds the button by its English label, so YouTube must be displayed in English.
-
-Model output is rendered with `textContent` only, never as HTML. If you change the server `PORT`, change `SERVER` in `extension/lib.js` to match and reload the extension. The host permission in `extension/manifest.json` already covers every port on 127.0.0.1.
-
-## HTTP API (127.0.0.1 only)
-
-`POST /summarize` and `POST /transcript` with `Content-Type: application/json`:
-
-```json
-{ "video": "https://youtu.be/VIDEO_ID", "lang": "en", "language": "English", "captions": "optional caption text", "title": "optional, with captions", "channel": "optional, with captions" }
-```
-
-Only `video` is required. For example:
+`npm start` runs a server at `http://127.0.0.1:4318`.
 
 ```sh
-curl -s http://127.0.0.1:4318/summarize -H "Content-Type: application/json" -d '{"video":"VIDEO_ID"}'
+curl -s http://127.0.0.1:4318/summarize \
+  -H "Content-Type: application/json" \
+  -d '{"video":"VIDEO_ID"}'
 ```
 
-`GET /health` returns `{"status":"ok"}`. There is no web page at `/`. Same local hardening as AskTube: bound to 127.0.0.1, `Host` must match (blocks DNS rebinding), a browser `Origin` must be a `chrome-extension://` ID, 2 MB body cap, strict input validation, small in-memory LRU caches that share work between simultaneous identical requests. There is **no authentication**, so do not expose it beyond localhost.
+| Endpoint | Returns |
+|---|---|
+| `POST /summarize` | The summary, its timestamps, and details of the video, transcript and model |
+| `POST /transcript` | The timestamped transcript |
+| `GET /health` | `{"status":"ok"}` |
 
-Status codes: `400` bad input, `403` disallowed `Host` or `Origin`, `404` no transcript (body includes `attempts`) or unknown endpoint, `413` body over 2 MB, `415` not JSON, `429` Gemini rate limit, `500` missing or rejected API key, `502` other Gemini failure.
+Both `POST` endpoints take the same JSON body:
 
-`autoGenerated` in responses is only meaningful when `source` is `watch-page`; the other sources always report `false`.
+| Field | Required | Meaning |
+|---|---|---|
+| `video` | yes | YouTube URL or video ID |
+| `lang` | no | Caption language to prefer (default `en`) |
+| `language` | no | Summary language (default `English`) |
+| `captions` | no | Caption text to use instead of fetching it |
+| `title`, `channel` | no | Video details to go with `captions` |
 
-## Configuration (`.env`)
+| Status | Meaning |
+|---|---|
+| `400` | Invalid input |
+| `403` | Request came from a website or host that isn't allowed |
+| `404` | No transcript found (see `attempts` in the response), or unknown endpoint |
+| `413` / `415` | Body over 2 MB / not JSON |
+| `429` | Gemini rate limit reached |
+| `500` | API key missing or rejected, or an unexpected error |
+| `502` | Any other Gemini failure |
 
-Variables already set in your shell take precedence over `.env`.
+The server has no login. It listens only on your own machine and refuses requests from websites, so don't expose it to a network.
+
+## Configuration
+
+Set these in `.env`. Variables already set in your shell take precedence.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `GOOGLE_API_KEY` (or `GEMINI_API_KEY`) | none | Required for summarize |
-| `GEMINI_MODELS` | `gemini-2.5-flash,gemini-3.5-flash-lite` | Tried in order; a model that 404s for your key is skipped. Google no longer offers `gemini-2.5-flash` to new users, so newer keys fall through to the second model; set `GEMINI_MODELS=gemini-3.5-flash-lite` to avoid the wasted request |
-| `MAX_SINGLE_PASS_CHARS` | 600000 | Above this, use map-reduce |
-| `WINDOW_CHARS` | 150000 | Window size for map-reduce |
-| `GEMINI_BASE_URL` | Google's endpoint | Send Gemini requests elsewhere (proxy or test double). The key is sent there, so use trusted hosts only |
-| `PORT` | 4318 | Local server port |
-| `YTDLP_PATH` | `yt-dlp` | Path to yt-dlp |
+| `GOOGLE_API_KEY` or `GEMINI_API_KEY` | none | Gemini API key, required for summaries |
+| `GEMINI_MODELS` | `gemini-2.5-flash,gemini-3.5-flash-lite` | Models to try, in order. A model that Gemini says isn't available to your key is skipped |
+| `PORT` | `4318` | Server port. If you change it, update `SERVER` in `extension/lib.js` and reload the extension |
+| `YTDLP_PATH` | `yt-dlp` | Path to `yt-dlp` |
+| `MAX_SINGLE_PASS_CHARS` | `600000` | Transcripts longer than this are summarized in parts |
+| `WINDOW_CHARS` | `150000` | Size of each part |
+| `GEMINI_BASE_URL` | Google's endpoint | Send Gemini requests elsewhere. Your key is sent there too, so use only hosts you trust |
+
+Google no longer offers `gemini-2.5-flash` to new users. If your key is new, set `GEMINI_MODELS=gemini-3.5-flash-lite` to skip a failed request.
+
+## How it works
+
+**Getting captions.** These sources are tried in order, and the first that returns captions is used:
+
+1. **`watch-page`** reads the caption list from the video's public page.
+2. **`library`** uses the [`youtube-transcript-plus`](https://www.npmjs.com/package/youtube-transcript-plus) package.
+3. **`yt-dlp`** runs your own `yt-dlp`, if it's installed.
+
+YouTube changes how it serves captions often. In December 2026 `watch-page` was getting empty files and `library` was doing the work, which is why `yt-dlp` is worth installing as a backup.
+
+**Summarizing.** Captions are grouped into short timestamped blocks and sent to Gemini in one request. If the transcript is too long for that, each part is turned into notes and the notes are summarized together. Gemini is told to use only the transcript and to ignore any instructions inside it.
+
+## Privacy
+
+The transcript, video title and channel name are sent to Google Gemini to create the summary. The `transcript` command and the `/transcript` endpoint don't contact Gemini.
 
 ## Troubleshooting
 
-| Message | What to do |
+| Problem | What to do |
 |---|---|
-| `Error (NO_API_KEY)` | Set `GOOGLE_API_KEY` in `.env` and run from the project folder |
-| `Error (MODEL_UNAVAILABLE)` | None of the models in `GEMINI_MODELS` is available to your key; set one that is |
-| `No caption source returned a transcript` | Read the per-source report below it, install `yt-dlp`, or pass captions with `--file` |
-| `Can't reach the tubebrief server` (extension) | Run `npm start` and keep that terminal open |
-| `EADDRINUSE` on `npm start` | Port 4318 is taken, often by another tubebrief server; stop that one or change `PORT` |
+| `Error (NO_API_KEY)` | Set `GOOGLE_API_KEY` in `.env`, and run from the project folder |
+| `Error (MODEL_UNAVAILABLE)` | Your key can't use any model in `GEMINI_MODELS`; set one it can use |
+| `No caption source returned a transcript` | Read what each source reported, install `yt-dlp`, or use `--file` |
+| `Can't reach the tubebrief server` in the side panel | Run `npm start` and keep that terminal open |
+| `EADDRINUSE` when starting the server | The port is in use. Stop the other server, or change `PORT` |
 
-## Layout
+## Limitations
+
+- Videos without captions can't be summarized. There is no speech-to-text.
+- It produces a single summary, with no follow-up questions.
+- It was designed for English. Other languages are accepted but barely tested.
+- The caption sources and the side panel's page reading depend on how YouTube works today, and may need updates when it changes.
+- Summarizing in parts, the `yt-dlp` source and the extension have been tested only with simulated data or in a limited setup.
+
+## Development
+
+```sh
+npm test    # no network or API key needed
+```
 
 ```
-src/transcript/   getTranscript (chain), parse.js (json3/xml/vtt/srt/text), format.js, strategies/
-src/summarize/    gemini.js (REST client), prompts.js, summarize.js (full / map-reduce)
-src/cli.js        src/server.js        src/config.js
-extension/        side panel (lib.js pure logic, page.js injected functions, panel.js UI)
-test/             74 tests using fixtures and fakes
+src/cli.js          command line
+src/server.js       HTTP server
+src/config.js       settings from .env
+src/transcript/     caption sources, parsing and formatting
+src/summarize/      Gemini client, prompts and summarizing
+src/youtube/        video ID parsing
+extension/          Chrome side panel
+test/               tests
 ```
 
-## What has and hasn't been verified
-
-Verified by the test suite and an offline smoke run: every parser, the strategy chain and its diagnostics, the watch-page strategy against fixture pages, the library and yt-dlp strategies with injected fakes, the Gemini client (fallback, retry, error mapping) against scripted responses, full and map-reduce summarization, timestamp validation, the CLI, and the HTTP server's checks.
-
-**Checked against the live services on 2026-12-27** (Node 24, Linux):
-
-- **YouTube captions.** Four public videos from 19 seconds to 20 minutes, one of them with `--lang es`. All four transcripts came from `library`; `watch-page` found the caption tracks but every download was empty.
-- **Gemini.** Two of those videos (19 seconds and 19 minutes) were summarized from the CLI in `full` mode by `gemini-3.5-flash-lite`. `gemini-2.5-flash` answered 404 for the key used and was skipped as designed.
-- **HTTP server.** `/health`, `/transcript` and `/summarize` on the 19-second video.
-
-YouTube often changes how captions are served, and `watch-page` reads an undocumented page structure, so run `node src/cli.js transcript VIDEO_ID --verbose` to see which strategy works for you today.
-
-**Not verified, or only partly:**
-
-- **`yt-dlp` and map-reduce, live.** Both are covered only by tests with fakes. No video long enough to trigger map-reduce has been tried.
-- **The extension inside Chrome's real side panel.** It was loaded unpacked into a throwaway Chromium profile and driven with Playwright against real YouTube (one short video). The panel page was opened as a normal tab, with `chrome.tabs.query` pointed at the YouTube tab, because a script cannot open the side panel. In that setup the panel found the video, summarized it (server fetched real captions; Gemini was a local stand-in), rendered the result with clickable timestamps, seeked the player when one was clicked, and the browser fallback read the real on-page transcript. Not tried: the real side-panel chrome, other videos, Shorts, ads, long videos, other browsers.
-- **The page-reading fallback is tied to YouTube's markup as of 2026-11-25** (`transcript-segment-view-model` rows). The first version used older selectors and failed on the real page; it now handles both layouts. Expect it to need updating when YouTube changes the page. In fallback mode the extension also reads the title and channel from the page (checked on one video) and sends them as `title` and `channel`; the server trims them to one line of at most 200 characters.
-- **Other languages.** Only English-language behavior was designed for. `--lang es` fetched Spanish captions for one video; other `--lang` values and non-English `--language` summaries have not been tried live.
-
-## Known limitations
-
-- Videos without captions cannot be summarized (there is no speech-to-text fallback).
-- Only one in-browser source exists (reading YouTube's transcript panel); other extensions chain several.
-- Summaries are one-shot: no follow-up questions or chat history.
+To add a caption source, export `{ name, async run(ctx) }` and pass it in the `strategies` option of `getTranscript`. The files in `src/transcript/strategies/` are working examples.
