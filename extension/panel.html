@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>tubebrief</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <header><span class="mark" aria-hidden="true">▶</span><strong>tubebrief</strong></header>
+  <section class="video" aria-labelledby="title">
+    <img id="thumbnail" alt="" width="80" height="48" hidden>
+    <h1 id="title">Open a YouTube video</h1>
+  </section>
+  <div class="actions">
+    <button id="summarize" type="button" disabled>Summarize this video</button>
+  </div>
+  <p id="status" role="status"></p>
+  <main id="result" aria-live="polite"></main>
+  <script type="module" src="panel.js"></script>
+</body>
+</html>

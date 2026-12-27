@@ -1,0 +1,19 @@
+{
+  "name": "tubebrief",
+  "version": "0.1.0",
+  "description": "Summarize a YouTube video from its full transcript, with a multi-source caption fallback chain.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=20.12" },
+  "bin": { "tubebrief": "src/cli.js" },
+  "scripts": {
+    "start": "node src/server.js",
+    "transcript": "node src/cli.js transcript",
+    "summarize": "node src/cli.js summarize",
+    "test": "node --test \"test/*.test.js\""
+  },
+  "optionalDependencies": {
+    "youtube-transcript-plus": "^2.0.5"
+  }
+}
